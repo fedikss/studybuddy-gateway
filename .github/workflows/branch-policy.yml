@@ -1,23 +1,32 @@
 name: Политика веток
 
-# В main (прод) вливаются только sandbox-ветки разработчиков и hotfix.
+# Git Flow: feature/* и sandbox/* → develop, release/* и hotfix/* → main (и обратно в develop).
 on:
   pull_request:
-    branches: [main]
+    branches: [develop, main]
 
 permissions:
   contents: read
 
 jobs:
   source-branch:
-    name: Источник PR — sandbox/* или hotfix/*
+    name: Источник PR по Git Flow
     runs-on: ubuntu-latest
     steps:
-      - name: Проверка имени ветки
+      - name: Проверка имён веток
         env:
           HEAD_REF: ${{ github.head_ref }}
+          BASE_REF: ${{ github.base_ref }}
         run: |
-          case "$HEAD_REF" in
-            sandbox/*|hotfix/*) echo "Ветка $HEAD_REF допустима" ;;
-            *) echo "В main можно вливать только sandbox/<роль>-<номер> или hotfix/*, а не $HEAD_REF"; exit 1 ;;
+          case "$BASE_REF" in
+            develop)
+              case "$HEAD_REF" in
+                feature/*|sandbox/*|release/*|hotfix/*) echo "OK: $HEAD_REF → develop" ;;
+                *) echo "В develop вливаются feature/*, sandbox/*, release/* и hotfix/*, а не $HEAD_REF"; exit 1 ;;
+              esac ;;
+            main)
+              case "$HEAD_REF" in
+                release/*|hotfix/*) echo "OK: $HEAD_REF → main" ;;
+                *) echo "В main вливаются только release/* и hotfix/*, а не $HEAD_REF"; exit 1 ;;
+              esac ;;
           esac

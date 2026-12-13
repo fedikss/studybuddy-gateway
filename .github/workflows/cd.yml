@@ -1,14 +1,14 @@
-name: CD (прод)
+name: CD (staging и прод)
 
-# После слияния sandbox-ветки в main: проверки → образ в GitHub Container Registry.
-# Выкладку на сервер выполняет репозиторий studybuddy (docker-compose.prod.yml).
+# develop → образ с тегом staging (для тестового сервера); main → образ latest (прод).
+# Выкладку на серверы выполняет репозиторий studybuddy (workflow «Выкладка на сервер»).
 on:
   push:
-    branches: [main]
+    branches: [develop, main]
   workflow_dispatch:
 
 concurrency:
-  group: cd-prod
+  group: cd-${{ github.ref }}
   cancel-in-progress: false
 
 permissions:
@@ -39,12 +39,14 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      - name: Имя образа в нижнем регистре
-        run: echo "IMAGE=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_ENV"
+      - name: Имя образа и канал (staging для develop, latest для main)
+        run: |
+          echo "IMAGE=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_ENV"
+          if [ "$GITHUB_REF_NAME" = "main" ]; then echo "CHANNEL=latest" >> "$GITHUB_ENV"; else echo "CHANNEL=staging" >> "$GITHUB_ENV"; fi
       - uses: docker/build-push-action@v6
         with:
           context: .
           push: true
           tags: |
-            ${{ env.IMAGE }}:latest
+            ${{ env.IMAGE }}:${{ env.CHANNEL }}
             ${{ env.IMAGE }}:${{ github.sha }}

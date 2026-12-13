@@ -21,18 +21,22 @@ docker build -t studybuddy-gateway .   # образ
 | `INTERNAL_KEY` | ключ «сервис — сервис» (в production обязателен) |
 | `STATIC_DIR` | папка со собранным фронтендом (необязательно) |
 
-## Ветки и слияние в прод
+## Ветки (Git Flow)
 
-Репозиторий — отдельный проект. `main` — прод. Работаем только в личных ветках `sandbox/<роль>-<номер>`:
-
-- `sandbox/backend-1`, `sandbox/backend-2` — личные ветки двух бэкенд-разработчиков.
+| Ветка | Назначение |
+|---|---|
+| `main` | прод: только выпущенные версии (`release/*`, `hotfix/*`) |
+| `develop` | интеграция готовых задач, источник для тестового сервера (образ `staging`) |
+| `feature/*`, `sandbox/<роль>-<номер>` | задачи и личные ветки разработчиков (``sandbox/backend-1`, `sandbox/backend-2``) → PR в `develop` |
+| `release/X.Y.Z` | подготовка релиза (версия, CHANGELOG), PR в `main`, затем `main` → `develop` |
+| `hotfix/X.Y.Z` | срочное исправление прода: от `main`, PR в `main` и в `develop` |
 
 ```bash
 git switch sandbox/backend-1
-git fetch origin && git merge origin/main     # подтянуть свежий main
+git fetch origin && git merge origin/develop   # подтянуть свежий develop
 # ... работа, небольшие коммиты (Conventional Commits, ключ Jira в конце) ...
 npm run lint && npm test
 git push
 ```
 
-Затем Pull Request **`sandbox/<роль>-<номер>` → `main`**. Проверки CI и «Политика веток» должны быть зелёными, нужен Approve другого участника. После слияния «CD (прод)» публикует образ `ghcr.io/fedikss/studybuddy-gateway`. Прямые коммиты и force-push в `main` запрещены. Общая схема системы — в репозитории [studybuddy](https://github.com/fedikss/studybuddy).
+Затем Pull Request `sandbox/backend-1` → `develop`: CI (линтер, тесты на Node 20 и 22 или сборка фронтенда, сборка Docker-образа) и «Политика веток» должны быть зелёными, нужен Approve другого участника. После слияния в `develop` «CD» публикует образ `ghcr.io/fedikss/studybuddy-gateway:staging`; после слияния `release/*` в `main` — `:latest`. Прямые коммиты и force-push в `main` и `develop` запрещены. Полный регламент и схема системы — в репозитории [studybuddy](https://github.com/fedikss/studybuddy) (`docs/GIT_FLOW.md`).
