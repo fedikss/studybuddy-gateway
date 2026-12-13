@@ -1,0 +1,13 @@
+{
+  "name": "studybuddy-gateway",
+  "version": "2.0.0",
+  "description": "API-шлюз: единая точка входа, проверка токенов, маршрутизация",
+  "private": true,
+  "license": "UNLICENSED",
+  "engines": { "node": ">=20" },
+  "scripts": {
+    "start": "node src/index.js",
+    "lint": "node scripts/lint.mjs",
+    "test": "node scripts/test.mjs"
+  }
+}

@@ -1,0 +1,23 @@
+name: Политика веток
+
+# В main (прод) вливаются только sandbox-ветки разработчиков и hotfix.
+on:
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  source-branch:
+    name: Источник PR — sandbox/* или hotfix/*
+    runs-on: ubuntu-latest
+    steps:
+      - name: Проверка имени ветки
+        env:
+          HEAD_REF: ${{ github.head_ref }}
+        run: |
+          case "$HEAD_REF" in
+            sandbox/*|hotfix/*) echo "Ветка $HEAD_REF допустима" ;;
+            *) echo "В main можно вливать только sandbox/<роль>-<номер> или hotfix/*, а не $HEAD_REF"; exit 1 ;;
+          esac
