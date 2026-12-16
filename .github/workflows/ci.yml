@@ -46,4 +46,6 @@ jobs:
         uses: docker/build-push-action@v6
         with:
           context: .
+          build-args: |
+            NODE_IMAGE=public.ecr.aws/docker/library/node:22-alpine
           push: false
