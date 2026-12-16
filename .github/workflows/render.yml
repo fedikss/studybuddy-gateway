@@ -1,0 +1,33 @@
+name: Автодеплой на Render
+
+# Каждое слияние в develop запускает пересборку онлайн-версии на Render
+# (образ «всё в одном» из deploy/Dockerfile репозитория studybuddy берёт develop всех сервисов).
+# Нужен секрет репозитория RENDER_DEPLOY_HOOK — ссылка Deploy Hook из Render (Settings → Deploy Hook).
+# Пока секрета нет, шаг пропускается и ничего не ломает.
+on:
+  push:
+    branches: [develop]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: render-deploy
+  cancel-in-progress: false
+
+jobs:
+  render:
+    name: Запуск деплоя на Render
+    runs-on: ubuntu-latest
+    steps:
+      - name: Вызов Deploy Hook
+        env:
+          HOOK: ${{ secrets.RENDER_DEPLOY_HOOK }}
+        run: |
+          if [ -z "$HOOK" ]; then
+            echo "::notice::Секрет RENDER_DEPLOY_HOOK не задан — деплой на Render пропущен"
+            exit 0
+          fi
+          curl -fsS -X POST "$HOOK" -o /dev/null
+          echo "Деплой на Render запущен для коммита $GITHUB_SHA"
