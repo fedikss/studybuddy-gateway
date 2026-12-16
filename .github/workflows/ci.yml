@@ -38,8 +38,14 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: docker/setup-buildx-action@v3
+        # сборка встроенным демоном: не нужно качать образ BuildKit с Docker Hub
+        # (раннеры GitHub получали «authentication required» при его загрузке)
+        with:
+          driver: docker
       - name: Проверка сборки образа (без публикации)
         uses: docker/build-push-action@v6
         with:
           context: .
+          build-args: |
+            NODE_IMAGE=public.ecr.aws/docker/library/node:22-alpine
           push: false

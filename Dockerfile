@@ -1,5 +1,7 @@
 # Сборка: docker build -t studybuddy-service .
-FROM node:22-alpine
+# Базовые образы можно взять из зеркала (CI использует public.ecr.aws, т.к. Docker Hub отказывает раннерам GitHub)
+ARG NODE_IMAGE=node:22-alpine
+FROM ${NODE_IMAGE}
 
 ENV NODE_ENV=production \
     PORT=3000

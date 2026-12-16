@@ -5,7 +5,10 @@ const path = require('node:path');
 const { createService, HttpError, fail, send } = require('../shared/http');
 const { createClient } = require('../shared/client');
 const { internalKey } = require('../shared/internal');
+const crypto = require('node:crypto');
 const { createRateLimiter } = require('./rate-limit');
+const { acceptUpgrade } = require('./ws');
+const { createRooms } = require('./rooms');
 const pkg = require('../package.json');
 
 const MIME = {
@@ -19,13 +22,21 @@ const MIME = {
   '.woff2': 'font/woff2',
 };
 
+const CSP = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self' ws: wss:; frame-ancestors 'none'; base-uri 'self'; form-action 'self'";
+
 function serveStatic(staticDir, pathname, res) {
   const root = path.resolve(staticDir);
   let file = path.join(root, decodeURIComponent(pathname));
   if (!file.startsWith(root)) return false;
   if (!fs.existsSync(file) || fs.statSync(file).isDirectory()) file = path.join(root, 'index.html');
   if (!fs.existsSync(file)) return false;
-  res.writeHead(200, { 'Content-Type': MIME[path.extname(file)] || 'application/octet-stream' });
+  res.writeHead(200, {
+    'Content-Type': MIME[path.extname(file)] || 'application/octet-stream',
+    'X-Content-Type-Options': 'nosniff',
+    'X-Frame-Options': 'DENY',
+    'Referrer-Policy': 'no-referrer',
+    'Content-Security-Policy': CSP,
+  });
   fs.createReadStream(file).pipe(res);
   return true;
 }
@@ -39,13 +50,17 @@ const clientIp = (req) => String(req.headers['x-forwarded-for'] || req.socket.re
  *    с заголовками x-user-id / x-user-role (входящие значения этих заголовков отбрасываются);
  *  - необязательная раздача собранного фронтенда (staticDir).
  *
- * @param {{ authUrl?: string, coreUrl?: string, staticDir?: string, authLimit?: number }} options
+ * @param {{ authUrl?: string, coreUrl?: string, staticDir?: string, authLimit?: number, apiLimit?: number }} options
  */
 function createServer(options = {}) {
   const key = internalKey();
   const auth = createClient(options.authUrl || process.env.AUTH_URL || 'http://localhost:4001', { internalKey: key });
   const core = createClient(options.coreUrl || process.env.CORE_URL || 'http://localhost:4002', { internalKey: key });
   const limiter = createRateLimiter({ limit: options.authLimit ?? 30, windowMs: 60 * 1000 });
+  const apiLimiter = createRateLimiter({ limit: options.apiLimit ?? 600, windowMs: 60 * 1000 });
+  const wsLimiter = createRateLimiter({ limit: 60, windowMs: 60 * 1000 });
+  const rooms = createRooms();
+  const rtcSecret = process.env.TURN_SECRET || '';
 
   const svc = createService({
     name: 'gateway',
@@ -91,7 +106,7 @@ function createServer(options = {}) {
     if (dry.status !== 200) return { status: dry.status, payload: dry.data };
     const created = await auth.post('/auth/register', credentials);
     if (created.status !== 201) return { status: created.status, payload: created.data };
-    const { account, token } = created.data;
+    const { account, token, refreshToken } = created.data;
     let profile;
     try {
       profile = await core.post('/internal/profiles', { ...body, id: account.id, name: account.name, email: account.email });
@@ -103,7 +118,7 @@ function createServer(options = {}) {
       await auth.delete(`/internal/accounts/${account.id}`).catch(() => {});
       return { status: profile.status >= 500 ? 502 : profile.status, payload: profile.data };
     }
-    return { status: 201, payload: { token, user: profile.data } };
+    return { status: 201, payload: { token, refreshToken, user: profile.data } };
   });
 
   svc.route('POST', '/api/auth/login', async ({ req, body }) => {
@@ -111,7 +126,21 @@ function createServer(options = {}) {
     const r = await auth.post('/auth/login', { email: body.email, password: body.password });
     if (r.status !== 200) return { status: r.status, payload: r.data };
     const user = await loadUser(r.data.account.id, r.data.account.role);
-    return { payload: { token: r.data.token, user } };
+    return { payload: { token: r.data.token, refreshToken: r.data.refreshToken, user } };
+  });
+
+  // Обновление сессии по refresh-токену (токен одноразовый, при обмене выдаётся новый)
+  svc.route('POST', '/api/auth/refresh', async ({ req, body }) => {
+    limit(req);
+    const r = await auth.post('/auth/refresh', { refreshToken: body.refreshToken });
+    if (r.status !== 200) return { status: r.status, payload: r.data };
+    const user = await loadUser(r.data.account.id, r.data.account.role);
+    return { payload: { token: r.data.token, refreshToken: r.data.refreshToken, user } };
+  });
+
+  svc.route('POST', '/api/auth/logout', async ({ body }) => {
+    await auth.post('/auth/logout', { refreshToken: body.refreshToken });
+    return { payload: { ok: true } };
   });
 
   // Форма регистрации проверяет профиль без входа
@@ -128,6 +157,28 @@ function createServer(options = {}) {
     const claims = token ? await auth.post('/internal/introspect', { token }) : null;
     if (!claims || claims.status !== 200 || !claims.data.active) {
       send(res, 401, { error: 'Требуется вход' });
+      return true;
+    }
+    if (!apiLimiter(claims.data.sub)) {
+      send(res, 429, { error: 'Слишком много запросов' });
+      return true;
+    }
+    if (pathname === '/api/rtc/config' && req.method === 'GET') {
+      send(res, 200, rtcConfig(claims.data.sub));
+      return true;
+    }
+    if (pathname === '/api/auth/password' && req.method === 'POST') {
+      let raw = '';
+      for await (const chunk of req) raw += chunk;
+      let data = {};
+      try {
+        data = JSON.parse(raw || '{}');
+      } catch {
+        send(res, 400, { error: 'Некорректный JSON' });
+        return true;
+      }
+      const r = await auth.post(`/internal/accounts/${claims.data.sub}/password`, { current: data.current, next: data.next });
+      send(res, r.status, r.data);
       return true;
     }
     let raw = '';
@@ -152,6 +203,58 @@ function createServer(options = {}) {
     send(res, r.status, r.data);
     return true;
   };
+
+  /** Настройки ICE для WebRTC: STUN и (если задан TURN_URL) TURN с временными учётными данными (схема coturn use-auth-secret). */
+  function rtcConfig(userId) {
+    const iceServers = [{ urls: (process.env.STUN_URLS || 'stun:stun.l.google.com:19302').split(',').map((u) => u.trim()).filter(Boolean) }];
+    if (process.env.TURN_URL && rtcSecret) {
+      const username = `${Math.floor(Date.now() / 1000) + 3600}:${userId}`;
+      const credential = crypto.createHmac('sha1', rtcSecret).update(username).digest('base64');
+      iceServers.push({ urls: process.env.TURN_URL.split(',').map((u) => u.trim()), username, credential });
+    }
+    return { iceServers };
+  }
+
+  /**
+   * WebSocket /ws — сигнальный канал видеозвонка. Первое сообщение {type:'join', meetingId, token}:
+   * токен проверяется в auth-service, участие в занятии — в core-service. Токен не передаётся в URL.
+   */
+  svc.server.on('upgrade', (req, socket) => {
+    const pathname = new URL(req.url, 'http://localhost').pathname;
+    if (pathname !== '/ws' || !wsLimiter(clientIp(req))) {
+      socket.end('HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n');
+      return;
+    }
+    const conn = acceptUpgrade(req, socket);
+    if (!conn) return;
+    const timer = setTimeout(() => conn.close(4001), 5000);
+    conn.once('message', async (text) => {
+      clearTimeout(timer);
+      try {
+        const msg = JSON.parse(text);
+        if (msg.type !== 'join' || typeof msg.token !== 'string' || typeof msg.meetingId !== 'string') return conn.close(4002);
+        const claims = await auth.post('/internal/introspect', { token: msg.token });
+        if (claims.status !== 200 || !claims.data.active) return conn.close(4003);
+        const meeting = await core.get(`/api/meetings/${encodeURIComponent(msg.meetingId)}`, { headers: { 'x-user-id': claims.data.sub, 'x-user-role': claims.data.role } });
+        if (meeting.status !== 200 || meeting.data.status === 'cancelled') return conn.close(4004);
+        rooms.join(msg.meetingId, claims.data.sub, conn);
+      } catch {
+        conn.close(1011);
+      }
+      return undefined;
+    });
+    // ping раз в 25 с: соединения без ответа закрываем
+    const beat = setInterval(() => {
+      if (conn.closed) return clearInterval(beat);
+      if (!conn.alive) return conn.close(1001);
+      conn.alive = false;
+      return conn.ping();
+    }, 25000);
+    conn.on('close', () => {
+      clearTimeout(timer);
+      clearInterval(beat);
+    });
+  });
 
   svc.setFallback(async (req, res, pathname) => {
     if (await proxy(req, res, pathname)) return true;
