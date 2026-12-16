@@ -18,6 +18,8 @@ docker build -t studybuddy-gateway .   # образ
 |---|---|
 | `PORT` | порт (по умолчанию 3000) |
 | `AUTH_URL`, `CORE_URL` | адреса сервисов |
+| `STUN_URLS` | STUN-серверы для WebRTC через запятую (по умолчанию публичный STUN Google) |
+| `TURN_URL`, `TURN_SECRET` | TURN-сервер и общий секрет coturn (`use-auth-secret`); клиентам выдаются временные учётные данные |
 | `INTERNAL_KEY` | ключ «сервис — сервис» (в production обязателен) |
 | `STATIC_DIR` | папка со собранным фронтендом (необязательно) |
 
@@ -40,3 +42,7 @@ git push
 ```
 
 Затем Pull Request `sandbox/backend-1` → `develop`: CI (линтер, тесты на Node 20 и 22 или сборка фронтенда, сборка Docker-образа) и «Политика веток» должны быть зелёными, нужен Approve другого участника. После слияния в `develop` «CD» публикует образ `ghcr.io/fedikss/studybuddy-gateway:staging`; после слияния `release/*` в `main` — `:latest`. Прямые коммиты и force-push в `main` и `develop` запрещены. Полный регламент и схема системы — в репозитории [studybuddy](https://github.com/fedikss/studybuddy) (`docs/GIT_FLOW.md`).
+
+## Видеозвонки
+
+WebSocket `/ws` — сигнальный канал WebRTC (комната занятия на двух участников). Первое сообщение `{type:"join", meetingId, token}`; токен проверяется в auth, участие в занятии — в core. `GET /api/rtc/config` отдаёт настройки ICE. Подробности: `docs/SECURITY.md` в репозитории `studybuddy`.
